@@ -27,11 +27,16 @@ const SPACE_ID = `entity-inventory-v2-alert-counts-${randomUUID()}`;
 const WINDOW = { from: '2026-11-01T09:00:00.000Z', to: '2026-11-01T11:00:00.000Z' };
 const CART_API_ID = 'k8s.deployment:checkout/cart-api';
 
-// Of the alerts planned in the test space, two of the kept rule are active and count. The others
+// Of the alerts planned in the test space, seven of the kept rule are active and count. The others
 // must not: one is recovered, one groups by the deployment name only, one belongs to a rule that
 // was deleted, two belong to rules that carry the entity's values in their rows without grouping by
 // them, and one is in the default space; see `fixtures/v2_alerts.ts`.
-const TEST_SPACE_COUNT = 2;
+const TEST_SPACE_COUNT = 7;
+
+// Of those seven, two have a newest judged event the dispatcher suppressed for a maintenance window.
+// The others have no suppression, an older one, one about an event too young to judge, or one in
+// another rule or space.
+const TEST_SPACE_IN_MAINTENANCE_COUNT = 2;
 
 const RULES_PATH = 'api/alerting/v2/rules';
 
@@ -111,7 +116,10 @@ apiTest.describe(
         expect(response).toHaveStatusCode(200);
         const { alertCountsV2, alertCounts }: AlertCountsResponse = response.body;
         expect(alertCountsV2?.byEntityId[CART_API_ID]).toBe(TEST_SPACE_COUNT);
-        expect(alertCountsV2?.inMaintenanceByEntityId).toStrictEqual({});
+        // A part of the active count, not added to it.
+        expect(alertCountsV2?.inMaintenanceByEntityId).toStrictEqual({
+          [CART_API_ID]: TEST_SPACE_IN_MAINTENANCE_COUNT,
+        });
         expect(alertCountsV2?.errors).toStrictEqual([]);
         // The classic count is a separate query and sees none of these alerts.
         expect(alertCounts?.errors).toStrictEqual([]);
