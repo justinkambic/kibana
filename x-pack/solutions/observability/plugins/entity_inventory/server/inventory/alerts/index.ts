@@ -14,8 +14,11 @@ export {
 } from './classic_alert_count_query';
 export {
   buildAlertingV2AlertCountQuery,
+  V2_ALERT_ACTIONS_INDEX,
   V2_ALERT_INDEX,
+  V2_ALERT_INDICES,
   V2_ALERT_LOOKBACK_MS,
+  V2_MAINTENANCE_JUDGMENT_DELAY_MS,
   MAX_V2_ALERT_COUNT_ROWS,
   MAX_V2_RULE_IDS,
   selectRulesForIdentity,

@@ -2014,6 +2014,10 @@ describe('InventoryService.list with includeAlertCounts for alerting v2', () => 
   const isClassicQuery = (query: string) => query.includes('kibana.alert.status');
   const isV2Query = (query: string) => query.includes(`FROM ${V2_ALERT_INDEX}`);
 
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   const v2Response = (rows: Array<[number, string]>) => ({
     columns: [
       { name: 'alerts', type: 'long' },
@@ -2091,6 +2095,7 @@ describe('InventoryService.list with includeAlertCounts for alerting v2', () => 
     expect(v2Queries[0].params).toEqual([
       { from: expect.any(String) },
       { spaceId: 'default' },
+      { judgedUntil: expect.any(String) },
       { rule_id_0: 'rule-1' },
       { rule_id_1: 'rule-2' },
     ]);
@@ -2098,6 +2103,28 @@ describe('InventoryService.list with includeAlertCounts for alerting v2', () => 
     expect(alertCountsV2?.query).toMatchObject({ engine: 'FROM', rowCount: 2, took: 4 });
     expect(alertCountsV2?.errors).toEqual([]);
     expect(alertCounts?.byEntityId).toEqual({});
+  });
+
+  it('judges maintenance windows on the events older than the judgment delay', async () => {
+    jest.useFakeTimers({ now: new Date('2026-11-01T12:00:00.000Z') });
+    const { service, esClient } = createService(
+      [k8sDeploymentOtelAndAgentFixture],
+      rules(['rule-1'])
+    );
+    answer(esClient, v2Response([[1, CART]]));
+
+    await service.list({
+      type: 'k8s.deployment',
+      window: WINDOW,
+      limit: 10,
+      includeAlertCounts: true,
+    });
+
+    const [v2Query] = esClient.esql.query.mock.calls
+      .map(([body]) => body)
+      .filter(({ query }) => isV2Query(query));
+    expect(v2Query.params).toContainEqual({ from: '2026-10-31T12:00:00.000Z' });
+    expect(v2Query.params).toContainEqual({ judgedUntil: '2026-11-01T11:59:00.000Z' });
   });
 
   it('reports a failed v2 query in alertCountsV2.errors and leaves the classic counts alone', async () => {

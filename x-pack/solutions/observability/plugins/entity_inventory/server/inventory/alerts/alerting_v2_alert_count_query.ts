@@ -11,9 +11,26 @@ import { ENTITY_ID_COLUMN, InventoryDefinitionError, resolveIdentityPlan } from 
 import { quoteIdentifier } from '../generator/esql_syntax';
 import { assertParses } from '../generator/parse_guard';
 import { toV2AlertIdentity, V2_ALERT_GROUPING_PREFIX } from './alert_identity';
+import { IN_MAINTENANCE_COUNT_COLUMN } from './classic_alert_count_query';
 
 /** The alerting v2 events data stream. Its events, not a per-alert document, hold an alert's state. */
 export const V2_ALERT_INDEX = '.rule-events';
+
+/**
+ * The alerting v2 actions data stream. The dispatcher writes its decision about each event there,
+ * including the suppression of an event that falls in a maintenance window.
+ */
+export const V2_ALERT_ACTIONS_INDEX = '.alert-actions';
+
+/** The data streams the v2 count reads, as reported in its errors and diagnostics. */
+export const V2_ALERT_INDICES = `${V2_ALERT_INDEX},${V2_ALERT_ACTIONS_INDEX}`;
+
+/**
+ * How old an event must be before the count trusts the dispatcher's decision about it. The
+ * dispatcher decides about an event some seconds after it is written; without this delay, the
+ * maintenance count would drop to 0 after every rule run until the decision is written.
+ */
+export const V2_MAINTENANCE_JUDGMENT_DELAY_MS = 60_000;
 
 /**
  * How far back the count looks for events. An alert counts when its newest event, read from this
@@ -38,7 +55,6 @@ export const V2_ALERT_COUNT_COLUMN = 'alerts';
 
 const TIMESTAMP = quoteIdentifier('@timestamp');
 const DATA = quoteIdentifier('data');
-const ALERT_ID = quoteIdentifier('alert.id');
 const RULE_ID = quoteIdentifier('rule.id');
 const ALERT_STATUS = quoteIdentifier('alert.status');
 const ENTITY_ID = quoteIdentifier(ENTITY_ID_COLUMN);
@@ -83,8 +99,16 @@ export const selectRulesForIdentity = (
 
 export interface V2AlertCountScope {
   spaceId: string;
-  /** Only events at or after this time are read; see {@link V2_ALERT_LOOKBACK_MS}. */
+  /**
+   * Only events and actions at or after this time are read; see {@link V2_ALERT_LOOKBACK_MS}. The
+   * dispatcher writes its decision after the event, so an action is never older than its event.
+   */
   from: Date;
+  /**
+   * Events up to this time are judged for a maintenance window: now minus
+   * {@link V2_MAINTENANCE_JUDGMENT_DELAY_MS}.
+   */
+  judgedUntil: Date;
   /**
    * The rules that exist in the space and group by an identity field, as
    * {@link selectRulesForIdentity} returns them. Events keep their `rule.id` after the rule is
@@ -106,8 +130,19 @@ export interface V2AlertCountScope {
  * Counts alerts whose status is `active`. An alert that is `pending` or `recovering` is not counted,
  * as the classic count counts only active alerts.
  *
- * Per alert, the status comes from its newest event of any kind. Each group value comes from its
+ * The events and actions are reduced to one row per series (`rule.id` and `group_hash`). A series
+ * has at most one active alert, so counting the series whose newest event is active counts the
+ * active alerts. Per series, the status comes from its newest event. Each group value comes from its
  * newest event that has one, because later `no_data` events carry no payload.
+ *
+ * Also counts, per entity, the active alerts that are in a maintenance window. `.rule-events` does
+ * not record it: the dispatcher decides it for each event and writes a `suppress` action with the
+ * subtype `maintenance_window` and the event's timestamp to `.alert-actions`. A window applies to v2
+ * alerts only when its scope enables alerting v2, and a window narrowed by `kql` is matched by the
+ * dispatcher, so the count follows its decisions. An alert is in a maintenance window when the
+ * newest of its events older than {@link V2_MAINTENANCE_JUDGMENT_DELAY_MS} was suppressed. An alert
+ * with no such event is not judged and not in a window. A dispatcher that is behind, as after a
+ * restart, makes this count lag; the active count does not depend on it.
  *
  * Needs `FIELD_EXTRACT`, a preview ES|QL function on the stack (generally available on
  * serverless), so a stack that lacks it answers with an error the caller reports.
@@ -116,7 +151,7 @@ export interface V2AlertCountScope {
  */
 export const buildAlertingV2AlertCountQuery = (
   definition: EntityDefinitionWithoutId,
-  { spaceId, from, rules }: V2AlertCountScope
+  { spaceId, from, judgedUntil, rules }: V2AlertCountScope
 ): GeneratedQuery => {
   if (rules.length === 0 || rules.length > MAX_V2_RULE_IDS) {
     throw new InventoryDefinitionError(
@@ -150,22 +185,30 @@ export const buildAlertingV2AlertCountQuery = (
     column: quoteIdentifier(`${V2_ALERT_GROUPING_PREFIX}${field}`),
   }));
 
+  const ruleIds = ruleParams.map(({ name }) => `?${name}`).join(', ');
+  const isSuppression = `action_type == "suppress" AND action_subtype == "maintenance_window"`;
+
   const esql = [
-    `FROM ${V2_ALERT_INDEX}`,
-    `| WHERE ${TIMESTAMP} >= ?from AND type == "alert" AND space_id == ?spaceId`,
+    // A field of one stream is null in the documents of the other.
+    `FROM ${V2_ALERT_INDEX}, ${V2_ALERT_ACTIONS_INDEX}`,
+    `| WHERE ${TIMESTAMP} >= ?from AND space_id == ?spaceId`,
     // Alerts of a deleted rule are dropped here, on purpose. Deleting a rule writes no closing event,
     // so its alerts keep a last status of "active" in `.rule-events` and would be counted until they
     // age out of the lookback. Keeping only the rules that still exist hides them at once.
-    `| WHERE ${RULE_ID} IN (${ruleParams.map(({ name }) => `?${name}`).join(', ')})`,
-    `| EVAL ${extracted.map(({ value, raw }) => `${raw} = ${value}`).join(', ')}`,
-    `| STATS last_status = LAST(${ALERT_STATUS}, ${TIMESTAMP}), ${extracted
+    `| WHERE (type == "alert" AND ${RULE_ID} IN (${ruleIds})) OR (${isSuppression} AND rule_id IN (${ruleIds}))`,
+    `| EVAL series = CONCAT(COALESCE(${RULE_ID}, rule_id), ":", group_hash), ${extracted
+      .map(({ value, raw }) => `${raw} = ${value}`)
+      .join(', ')}`,
+    // Both maxima are bounded by `judgedUntil`, so a suppression counts only when it is about the
+    // newest judged event, not about a newer event or an older one.
+    `| STATS last_status = LAST(${ALERT_STATUS}, ${TIMESTAMP}) WHERE ${ALERT_STATUS} IS NOT NULL, judged_event = MAX(${TIMESTAMP}) WHERE ${ALERT_STATUS} IS NOT NULL AND ${TIMESTAMP} <= ?judgedUntil, suppressed_event = MAX(last_series_event_timestamp) WHERE ${isSuppression} AND last_series_event_timestamp <= ?judgedUntil, ${extracted
       .map(({ raw, column }) => `${column} = LAST(${raw}, ${TIMESTAMP}) WHERE ${raw} IS NOT NULL`)
-      .join(', ')} BY ${ALERT_ID}`,
+      .join(', ')} BY series`,
     '| WHERE last_status == "active"',
     `| WHERE ${presenceFilter}`,
     `| EVAL ${idEvaluation}`,
     // Every row is one alert here, so counting rows is exact.
-    `| STATS ${V2_ALERT_COUNT_COLUMN} = COUNT(*) BY ${ENTITY_ID}`,
+    `| STATS ${V2_ALERT_COUNT_COLUMN} = COUNT(*), ${IN_MAINTENANCE_COUNT_COLUMN} = COUNT(*) WHERE suppressed_event IS NOT NULL AND judged_event IS NOT NULL AND suppressed_event >= judged_event BY ${ENTITY_ID}`,
     `| SORT ${V2_ALERT_COUNT_COLUMN} DESC, ${ENTITY_ID} ASC`,
     `| LIMIT ${MAX_V2_ALERT_COUNT_ROWS}`,
   ].join('\n');
@@ -175,6 +218,7 @@ export const buildAlertingV2AlertCountQuery = (
     params: [
       { from: from.toISOString() },
       { spaceId },
+      { judgedUntil: judgedUntil.toISOString() },
       ...ruleParams.map(({ name, id }) => ({ [name]: id })),
     ],
   };

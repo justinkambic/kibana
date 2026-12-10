@@ -12,20 +12,24 @@ import {
   k8sNodeFixture,
 } from '../__fixtures__/definitions';
 import { InventoryDefinitionError } from '../generator';
+import { IN_MAINTENANCE_COUNT_COLUMN } from './classic_alert_count_query';
 import { toV2AlertIdentity } from './alert_identity';
 import {
   buildAlertingV2AlertCountQuery,
   MAX_V2_ALERT_COUNT_ROWS,
   MAX_V2_RULE_IDS,
   selectRulesForIdentity,
+  V2_ALERT_ACTIONS_INDEX,
   V2_ALERT_INDEX,
 } from './alerting_v2_alert_count_query';
 
 const from = new Date('2026-12-01T00:00:00.000Z');
+const judgedUntil = new Date('2026-12-02T11:59:00.000Z');
 const HOST_FIELDS = ['host.id', 'host.name'];
 const scope = {
   spaceId: 'default',
   from,
+  judgedUntil,
   rules: [
     { id: 'rule-a', groupingFields: HOST_FIELDS },
     { id: 'rule-b', groupingFields: ['host.name'] },
@@ -91,28 +95,45 @@ describe('buildAlertingV2AlertCountQuery', () => {
     expect(Parser.parse(esql).errors).toEqual([]);
   });
 
-  it('reads alert events of the space from the lookback start', () => {
+  it('reads the events and the dispatcher actions of the space from the lookback start', () => {
     const { esql, params } = buildAlertingV2AlertCountQuery(hostLikeFixture, scope);
 
-    expect(esql).toContain(`FROM ${V2_ALERT_INDEX}`);
-    expect(esql).toContain('`@timestamp` >= ?from AND type == "alert" AND space_id == ?spaceId');
+    expect(esql.split('\n')[0]).toBe(`FROM ${V2_ALERT_INDEX}, ${V2_ALERT_ACTIONS_INDEX}`);
+    expect(esql).toContain('| WHERE `@timestamp` >= ?from AND space_id == ?spaceId');
     expect(params).toEqual([
       { from: '2026-12-01T00:00:00.000Z' },
       { spaceId: 'default' },
+      { judgedUntil: '2026-12-02T11:59:00.000Z' },
       { rule_id_0: 'rule-a' },
       { rule_id_1: 'rule-b' },
     ]);
   });
 
-  it('reads only the events of the given rules and sends each rule id as its own parameter', () => {
+  it('sends the end of the judged events as a parameter and never in the query text', () => {
+    const { esql } = buildAlertingV2AlertCountQuery(hostLikeFixture, scope);
+
+    expect(esql).toContain('?judgedUntil');
+    expect(esql).not.toContain('2026-12-02');
+  });
+
+  it('reads only the alert events and the maintenance window suppressions of the given rules', () => {
     const { esql, params } = buildAlertingV2AlertCountQuery(hostLikeFixture, {
       ...scope,
       rules: [{ id: 'rule"a', groupingFields: HOST_FIELDS }],
     });
 
-    expect(esql).toContain('| WHERE `rule.id` IN (?rule_id_0)');
+    expect(esql).toContain(
+      '| WHERE (type == "alert" AND `rule.id` IN (?rule_id_0)) OR (action_type == "suppress" AND action_subtype == "maintenance_window" AND rule_id IN (?rule_id_0))'
+    );
     expect(esql).not.toContain('rule"a');
     expect(params).toContainEqual({ rule_id_0: 'rule"a' });
+  });
+
+  it('reads the actions of every given rule with the same parameters as the events', () => {
+    const { esql } = buildAlertingV2AlertCountQuery(hostLikeFixture, scope);
+
+    expect(esql).toContain('`rule.id` IN (?rule_id_0, ?rule_id_1)) OR');
+    expect(esql).toContain('rule_id IN (?rule_id_0, ?rule_id_1))');
   });
 
   it.each([
@@ -162,13 +183,53 @@ describe('buildAlertingV2AlertCountQuery', () => {
     expect(esql).not.toContain('FIELD_EXTRACT(`data`, "host.id")');
   });
 
+  it('groups the events and actions by series: the rule id and the group hash', () => {
+    const { esql } = buildAlertingV2AlertCountQuery(hostLikeFixture, scope);
+
+    expect(esql).toContain('series = CONCAT(COALESCE(`rule.id`, rule_id), ":", group_hash)');
+    expect(esql).toMatch(/ BY series\n/);
+    expect(esql).not.toContain('BY `alert.id`');
+  });
+
   it('takes the status from the newest event and each group value from the newest event that has one', () => {
     const { esql } = buildAlertingV2AlertCountQuery(hostLikeFixture, scope);
 
-    expect(esql).toContain('last_status = LAST(`alert.status`, `@timestamp`)');
+    // Actions have no `alert.status`, so the status comes from the events only.
+    expect(esql).toContain(
+      'last_status = LAST(`alert.status`, `@timestamp`) WHERE `alert.status` IS NOT NULL'
+    );
     expect(esql).toMatch(/LAST\(extracted_0, `@timestamp`\) WHERE extracted_0 IS NOT NULL/);
-    expect(esql).toContain('BY `alert.id`');
     expect(esql).toContain('| WHERE last_status == "active"');
+  });
+
+  it('takes the newest judged event and the newest judged suppression of each series', () => {
+    const { esql } = buildAlertingV2AlertCountQuery(hostLikeFixture, scope);
+
+    expect(esql).toContain(
+      'judged_event = MAX(`@timestamp`) WHERE `alert.status` IS NOT NULL AND `@timestamp` <= ?judgedUntil'
+    );
+    // The bound on the suppression keeps a decision about an event that is not judged yet from
+    // standing in for the decision about the newest judged event.
+    expect(esql).toContain(
+      'suppressed_event = MAX(last_series_event_timestamp) WHERE action_type == "suppress" AND action_subtype == "maintenance_window" AND last_series_event_timestamp <= ?judgedUntil'
+    );
+  });
+
+  it('counts an alert in maintenance only when its newest judged event was suppressed', () => {
+    const { esql } = buildAlertingV2AlertCountQuery(hostLikeFixture, scope);
+
+    expect(esql).toContain(
+      `${IN_MAINTENANCE_COUNT_COLUMN} = COUNT(*) WHERE suppressed_event IS NOT NULL AND judged_event IS NOT NULL AND suppressed_event >= judged_event BY \`entity.id\``
+    );
+  });
+
+  it('filters the series on group values, status and identity before counting, in that order', () => {
+    const { esql } = buildAlertingV2AlertCountQuery(hostLikeFixture, scope);
+    const afterSeries = esql.slice(esql.indexOf(' BY series\n'));
+
+    expect(afterSeries).toMatch(
+      /^ BY series\n\| WHERE last_status == "active"\n\| WHERE [^\n]+\n\| EVAL [\s\S]+\n\| STATS alerts = COUNT\(\*\)/
+    );
   });
 
   it('counts the alerts per entity id with the definition id logic over the extracted columns', () => {
@@ -179,7 +240,7 @@ describe('buildAlertingV2AlertCountQuery', () => {
 
     expect(esql).toContain('CONCAT("k8s.node:"');
     expect(esql).toContain('rule_event.group.k8s.node.name');
-    expect(esql).toContain('alerts = COUNT(*) BY `entity.id`');
+    expect(esql).toContain('| STATS alerts = COUNT(*), in_maintenance = COUNT(*) WHERE');
     expect(esql).toContain(`| LIMIT ${MAX_V2_ALERT_COUNT_ROWS}`);
   });
 

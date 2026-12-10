@@ -77,6 +77,7 @@ import {
   V2_ALERT_COUNT_COLUMN,
   V2_ALERT_INDEX,
   V2_ALERT_LOOKBACK_MS,
+  V2_MAINTENANCE_JUDGMENT_DELAY_MS,
 } from '../inventory/alerts';
 import type { V2AlertRule } from '../inventory/alerts';
 import { AlertCountSourceError } from './alert_count_source_error';
@@ -552,9 +553,11 @@ export class InventoryService {
     if (rules.length === 0) {
       return null;
     }
+    const now = Date.now();
     return buildAlertingV2AlertCountQuery(definition, {
       spaceId: this.spaceId,
-      from: new Date(Date.now() - V2_ALERT_LOOKBACK_MS),
+      from: new Date(now - V2_ALERT_LOOKBACK_MS),
+      judgedUntil: new Date(now - V2_MAINTENANCE_JUDGMENT_DELAY_MS),
       rules,
     });
   };
