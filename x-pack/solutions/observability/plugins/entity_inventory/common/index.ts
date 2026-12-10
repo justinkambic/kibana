@@ -201,10 +201,17 @@ export interface AlertCounts {
    */
   byEntityId: Record<string, number>;
   /**
-   * Entity id to the number of the active alerts of `byEntityId` that are in a maintenance window
-   * (`kibana.alert.maintenance_window_ids` has a value). It is a snapshot from the last rule run: an
-   * alert is in a window when it was created while the window was active and no rule run since has
-   * seen the window end. An entity with none is absent.
+   * Entity id to the number of the active alerts of `byEntityId` that are in a maintenance window. It
+   * is part of `byEntityId`, never added to it. An entity with none is absent.
+   *
+   * Classic alerts: `kibana.alert.maintenance_window_ids` has a value. It is a snapshot from the last
+   * rule run: an alert is in a window when it was created while the window was active and no rule run
+   * since has seen the window end.
+   *
+   * Alerting v2 alerts: the dispatcher suppressed the newest event of the alert that is older than 60
+   * seconds, because it fell in a window whose scope enables alerting v2. It is a snapshot of the
+   * dispatcher's last decision: an alert with no event older than 60 seconds is not in a window, and
+   * the count lags while the dispatcher is behind, as after a restart.
    */
   inMaintenanceByEntityId: Record<string, number>;
   /**
@@ -273,7 +280,9 @@ export interface ListResponse {
   /**
    * Present with `alertCounts`: the same count for the active alerts of alerting v2 rules. The two
    * systems are counted apart because they fail and change independently, and an alert id is only
-   * unique within its own system, so a caller adds them to get a total.
+   * unique within its own system, so a caller adds them to get a total. Its
+   * `inMaintenanceByEntityId` comes from the alerting v2 dispatcher's maintenance window decisions,
+   * read for the events older than a minute; see {@link AlertCounts.inMaintenanceByEntityId}.
    */
   alertCountsV2?: AlertCounts;
 }

@@ -111,6 +111,8 @@ Errors that fail the request:
 
 The route does not cap the window length: it checks only that `from` and `to` are instants and that `from` is earlier than `to`. The limit lives in the UI, which clamps its picker to `ENTITY_INVENTORY_MAX_TIME_RANGE_DAYS` (3 days, `entity_inventory_app/public/application/constants.ts`). A direct caller is therefore unbounded — `{"from":"1970-01-01T00:00:00Z","to":"2200-01-01T00:00:00Z"}` is a valid request — which is acceptable while the route is internal and both plugins are off by default.
 
+With `includeAlertCounts`, `alertCountsV2.inMaintenanceByEntityId` counts the active alerting v2 alerts that are in a maintenance window, as a part of `alertCountsV2.byEntityId`, never added to it. Alerting v2 events do not record maintenance windows: the dispatcher decides it for each event and writes a `suppress` action with the subtype `maintenance_window` to `.alert-actions`, so the count reads both `.rule-events` and `.alert-actions`. An alert is in a window when its newest event older than a minute was suppressed; the minute gives the dispatcher time to decide about new events. A window counts only when its scope enables alerting v2, and the count lags while the dispatcher is behind, as after a restart.
+
 ### `POST /internal/entity_inventory/entities/{type}/_plan`
 
 Lets a caller, such as a benchmark, run the inventory's generated queries itself: it plans the request exactly as `_list` does, probes included, and returns the probes and the list queries `_list` would send for the same request, without running the list queries. Planning and the request body are shared with `_list`, so the queries are the ones `_list` sends.

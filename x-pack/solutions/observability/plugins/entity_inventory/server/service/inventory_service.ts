@@ -75,7 +75,7 @@ import {
   MAX_V2_RULE_IDS,
   selectRulesForIdentity,
   V2_ALERT_COUNT_COLUMN,
-  V2_ALERT_INDEX,
+  V2_ALERT_INDICES,
   V2_ALERT_LOOKBACK_MS,
   V2_MAINTENANCE_JUDGMENT_DELAY_MS,
 } from '../inventory/alerts';
@@ -378,7 +378,7 @@ export class InventoryService {
         ? this.countAlerts(
             definition,
             {
-              indexPattern: V2_ALERT_INDEX,
+              indexPattern: V2_ALERT_INDICES,
               countColumn: V2_ALERT_COUNT_COLUMN,
               maxRows: MAX_V2_ALERT_COUNT_ROWS,
               buildQuery: () => this.buildAlertingV2Query(definition, listAlertingV2Rules),
@@ -571,8 +571,9 @@ export class InventoryService {
    * other Kibana alert counts do. `inMaintenanceByEntityId` counts the part of those alerts that is
    * in a maintenance window. It is a subset of `byEntityId`, not a second bucket, so the two must
    * not be added: the active alerts outside a window are
-   * `byEntityId[id] - (inMaintenanceByEntityId[id] ?? 0)`. Only the classic query reports the
-   * alerts in a maintenance window; the map of the v2 alerts stays empty.
+   * `byEntityId[id] - (inMaintenanceByEntityId[id] ?? 0)`. Both queries report the alerts in a
+   * maintenance window in the same column; for the v2 alerts it is the dispatcher's decision about
+   * the newest event older than a minute.
    */
   private countAlerts = async (
     definition: RegisteredEntityDefinition,
@@ -662,8 +663,6 @@ export class InventoryService {
       // maintenance window. It is part of `count`, never added to it, and an entity with none is
       // left out of the second map.
       byEntityId[entityId] = count;
-      // Only the classic query reports the alerts in a maintenance window; the v2 rows have no such
-      // column, so its map stays empty.
       const inMaintenance = row[IN_MAINTENANCE_COUNT_COLUMN];
       if (typeof inMaintenance === 'number' && inMaintenance > 0) {
         inMaintenanceByEntityId[entityId] = inMaintenance;

@@ -19,6 +19,7 @@ import {
   MAX_V2_ALERT_COUNT_ROWS,
   MAX_V2_RULE_IDS,
   V2_ALERT_INDEX,
+  V2_ALERT_INDICES,
 } from '../inventory/alerts';
 import { toV2AlertIdentity } from '../inventory/alerts/alert_identity';
 import { buildColumns, getDynamicBlock } from '../inventory/generator';
@@ -2127,6 +2128,67 @@ describe('InventoryService.list with includeAlertCounts for alerting v2', () => 
     expect(v2Query.params).toContainEqual({ judgedUntil: '2026-11-01T11:59:00.000Z' });
   });
 
+  it('fills the v2 maintenance map from the in_maintenance column, for the returned rows only', async () => {
+    const { service, esClient } = createService(
+      [k8sDeploymentOtelAndAgentFixture],
+      rules(['rule-1'])
+    );
+    answer(esClient, {
+      columns: [
+        { name: 'alerts', type: 'long' },
+        { name: 'in_maintenance', type: 'long' },
+        { name: 'entity.id', type: 'keyword' },
+      ],
+      values: [
+        [3, 2, CART],
+        [4, 4, ORPHAN],
+      ],
+      is_partial: false,
+      took: 4,
+      documents_found: 40,
+    });
+
+    const { alertCounts, alertCountsV2 } = await service.list({
+      type: 'k8s.deployment',
+      window: WINDOW,
+      limit: 10,
+      includeAlertCounts: true,
+    });
+
+    // The maintained alerts are part of the active count, not added to it.
+    expect(alertCountsV2?.byEntityId).toEqual({ [CART]: 3 });
+    expect(alertCountsV2?.inMaintenanceByEntityId).toEqual({ [CART]: 2 });
+    expect(alertCounts?.inMaintenanceByEntityId).toEqual({});
+  });
+
+  it('leaves an entity with no v2 alert in a maintenance window out of the maintenance map', async () => {
+    const { service, esClient } = createService(
+      [k8sDeploymentOtelAndAgentFixture],
+      rules(['rule-1'])
+    );
+    answer(esClient, {
+      columns: [
+        { name: 'alerts', type: 'long' },
+        { name: 'in_maintenance', type: 'long' },
+        { name: 'entity.id', type: 'keyword' },
+      ],
+      values: [[3, 0, CART]],
+      is_partial: false,
+      took: 4,
+      documents_found: 40,
+    });
+
+    const { alertCountsV2 } = await service.list({
+      type: 'k8s.deployment',
+      window: WINDOW,
+      limit: 10,
+      includeAlertCounts: true,
+    });
+
+    expect(alertCountsV2?.byEntityId).toEqual({ [CART]: 3 });
+    expect(alertCountsV2?.inMaintenanceByEntityId).toEqual({});
+  });
+
   it('reports a failed v2 query in alertCountsV2.errors and leaves the classic counts alone', async () => {
     const { service, esClient } = createService(
       [k8sDeploymentOtelAndAgentFixture],
@@ -2144,7 +2206,7 @@ describe('InventoryService.list with includeAlertCounts for alerting v2', () => 
     expect(rows.length).toBeGreaterThan(0);
     expect(alertCountsV2?.byEntityId).toEqual({});
     expect(alertCountsV2?.errors).toEqual([
-      expect.objectContaining({ indexPattern: V2_ALERT_INDEX, kind: 'failed' }),
+      expect.objectContaining({ indexPattern: V2_ALERT_INDICES, kind: 'failed' }),
     ]);
     expect(alertCounts?.errors).toEqual([]);
   });
@@ -2208,7 +2270,7 @@ describe('InventoryService.list with includeAlertCounts for alerting v2', () => 
     expect(esClient.esql.query.mock.calls.some(([{ query }]) => isV2Query(query))).toBe(false);
     expect(alertCountsV2?.byEntityId).toEqual({});
     expect(alertCountsV2?.errors).toEqual([
-      expect.objectContaining({ indexPattern: V2_ALERT_INDEX, kind: 'limitReached' }),
+      expect.objectContaining({ indexPattern: V2_ALERT_INDICES, kind: 'limitReached' }),
     ]);
   });
 
@@ -2231,7 +2293,7 @@ describe('InventoryService.list with includeAlertCounts for alerting v2', () => 
     expect(alertCountsV2?.byEntityId).toEqual({});
     expect(alertCountsV2?.errors).toEqual([
       {
-        indexPattern: V2_ALERT_INDEX,
+        indexPattern: V2_ALERT_INDICES,
         kind: 'failed',
         status: 403,
         reason: 'Unauthorized to find rules',
