@@ -31,7 +31,6 @@ export const IN_MAINTENANCE_COUNT_COLUMN = 'in_maintenance';
 const STATUS = quoteIdentifier('kibana.alert.status');
 const SPACE_IDS = quoteIdentifier('kibana.space_ids');
 const MAINTENANCE_WINDOW_IDS = quoteIdentifier('kibana.alert.maintenance_window_ids');
-const ALERT_UUID = quoteIdentifier('kibana.alert.uuid');
 const ENTITY_ID = quoteIdentifier(ENTITY_ID_COLUMN);
 
 /**
@@ -39,10 +38,9 @@ const ENTITY_ID = quoteIdentifier(ENTITY_ID_COLUMN);
  * in a maintenance window, and counts those in a maintenance window (`kibana.alert.maintenance_window_ids`
  * set by the last rule run) separately. It reads the values a rule grouped by from
  * `kibana.alert.grouping.*`, computes the entity id from them with the definition's own identity
- * logic and counts distinct alerts per id. One query serves the whole list, so a row's count needs
- * no query of its own. Counts come from `COUNT_DISTINCT`, which is
- * effectively exact up to its default precision threshold of 3000 distinct values per entity id and
- * approximate above it.
+ * logic and counts the alerts per id. One query serves the whole list, so a row's count needs
+ * no query of its own. Counts are exact: `COUNT(*)` counts alert documents, and the alerting
+ * framework keeps one document per alert uuid, rewriting a tracked alert in place.
  *
  * An alert counts for an entity only when its grouping fields reproduce the entity's identity.
  * Throws `InventoryDefinitionError` when the identity cannot be read from an alert.
@@ -60,7 +58,7 @@ export const buildClassicAlertCountQuery = (
     `| WHERE ${STATUS} == "active" AND MV_CONTAINS(${SPACE_IDS}, ?spaceId)`,
     `| WHERE ${presenceFilter}`,
     `| EVAL ${idEvaluation}`,
-    `| STATS ${ALERT_COUNT_COLUMN} = COUNT_DISTINCT(${ALERT_UUID}), ${IN_MAINTENANCE_COUNT_COLUMN} = COUNT_DISTINCT(${ALERT_UUID}) WHERE ${MAINTENANCE_WINDOW_IDS} IS NOT NULL BY ${ENTITY_ID}`,
+    `| STATS ${ALERT_COUNT_COLUMN} = COUNT(*), ${IN_MAINTENANCE_COUNT_COLUMN} = COUNT(*) WHERE ${MAINTENANCE_WINDOW_IDS} IS NOT NULL BY ${ENTITY_ID}`,
     `| SORT ${ALERT_COUNT_COLUMN} DESC, ${ENTITY_ID} ASC`,
     `| LIMIT ${MAX_ALERT_COUNT_ROWS}`,
   ].join('\n');

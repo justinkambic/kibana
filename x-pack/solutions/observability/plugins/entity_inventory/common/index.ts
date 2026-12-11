@@ -196,8 +196,8 @@ export interface AlertCounts {
   /**
    * Entity id to the number of active classic alerts whose grouping fields reproduce the entity's
    * identity. An entity with none is absent, and one whose alerts group by other fields than its
-   * identity is undercounted. Counts above the `COUNT_DISTINCT` precision threshold (3000) are
-   * approximate.
+   * identity is undercounted. Counts are exact: they count alert documents, and the alerting
+   * framework keeps one document per alert uuid.
    */
   byEntityId: Record<string, number>;
   /**

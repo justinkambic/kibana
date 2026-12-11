@@ -74,15 +74,13 @@ describe('buildClassicAlertCountQuery', () => {
     expect(Parser.parse(esql).errors).toEqual([]);
   });
 
-  it('counts distinct active alerts of the space per entity id over the classic alert indices', () => {
+  it('counts the active alerts of the space per entity id over the classic alert indices', () => {
     const { esql, params } = buildClassicAlertCountQuery(hostLikeFixture, 'default');
 
     expect(esql).toContain(`FROM ${CLASSIC_ALERT_INDICES}`);
     expect(esql).toContain('`kibana.alert.status` == "active"');
     expect(esql).toContain('MV_CONTAINS(`kibana.space_ids`, ?spaceId)');
-    expect(esql).toContain(
-      `| STATS ${ALERT_COUNT_COLUMN} = COUNT_DISTINCT(\`kibana.alert.uuid\`),`
-    );
+    expect(esql).toContain(`| STATS ${ALERT_COUNT_COLUMN} = COUNT(*),`);
     expect(esql).toContain(' BY `entity.id`\n');
     expect(esql).toContain(`| LIMIT ${MAX_ALERT_COUNT_ROWS}`);
     expect(params).toEqual([{ spaceId: 'default' }]);
@@ -102,8 +100,15 @@ describe('buildClassicAlertCountQuery', () => {
     const { esql } = buildClassicAlertCountQuery(hostLikeFixture, 'default');
 
     expect(esql).toContain(
-      `| STATS ${ALERT_COUNT_COLUMN} = COUNT_DISTINCT(\`kibana.alert.uuid\`), ${IN_MAINTENANCE_COUNT_COLUMN} = COUNT_DISTINCT(\`kibana.alert.uuid\`) WHERE \`kibana.alert.maintenance_window_ids\` IS NOT NULL BY \`entity.id\`\n`
+      `| STATS ${ALERT_COUNT_COLUMN} = COUNT(*), ${IN_MAINTENANCE_COUNT_COLUMN} = COUNT(*) WHERE \`kibana.alert.maintenance_window_ids\` IS NOT NULL BY \`entity.id\`\n`
     );
+  });
+
+  it('counts alert documents, since the alerting framework keeps one document per alert uuid', () => {
+    const { esql } = buildClassicAlertCountQuery(hostLikeFixture, 'default');
+
+    expect(esql).not.toContain('COUNT_DISTINCT');
+    expect(esql).not.toContain('kibana.alert.uuid');
   });
 
   it('sorts by the total count', () => {
