@@ -14,7 +14,9 @@ import { test } from '../fixtures';
 // Explorer is deprecated and slated for removal, so we don't couple this check
 // to a route that is being retired.
 const VALID_LOGS_ROUTES = ['anomalies', 'log-categories'];
-const VALID_METRICS_ROUTES = ['inventory', 'hosts', 'detail/hosts/host_name'];
+const VALID_METRICS_ROUTES = ['inventory', 'hosts', 'detail/host/host_name'];
+// Detail routes whose node type is not an inventory model must render the not-found page.
+const INVALID_METRICS_DETAIL_ROUTES = ['detail/hosts/host_name'];
 
 test.describe(
   'Infra Not Found page',
@@ -49,6 +51,14 @@ test.describe(
         await expect(notFoundPage.notFoundPage).toBeVisible();
         await expect(notFoundPage.notFoundPage).toContainText('Infrastructure');
       });
+
+      for (const route of INVALID_METRICS_DETAIL_ROUTES) {
+        await test.step(`renders the not-found page for ${route}`, async () => {
+          await notFoundPage.gotoMetricsRoute(route);
+          await expect(notFoundPage.notFoundPage).toBeVisible();
+          await expect(notFoundPage.notFoundPage).toContainText('Infrastructure');
+        });
+      }
 
       for (const route of VALID_METRICS_ROUTES) {
         await test.step(`does not render the not-found page for ${route}`, async () => {
